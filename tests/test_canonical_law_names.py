@@ -33,8 +33,10 @@ class CanonicalLawNameTest(unittest.TestCase):
         c = service.build_search_conditions("상속세 및 증여세법 제53조의 공제는 무엇인가요?")
         self.assertEqual(["상속세 및 증여세법"], c["law_names"])
         c = service.build_search_conditions("국세기본법 제14조를 알려 주세요")
-        self.assertEqual(["국세기본법"], c["law_names"])
+        self.assertEqual([], c["law_names"])
+        self.assertIn("국세기본법", c["keywords"])
         self.assertIn("국세기본법", c["rewritten_query"])
+        self.assertEqual(["제14조"], c["article_numbers"])
 
     def test_runtime_catalog_matches_original(self):
         self.assertEqual(CATALOG.read_bytes(), (ROOT / "docs/search-evaluation/data/law_names_catalog_v1.json").read_bytes())

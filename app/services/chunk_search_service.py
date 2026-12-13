@@ -450,6 +450,8 @@ class ChunkSearchService:
 
     def build_search_conditions(self, question: str) -> dict:
         keywords = self.extract_keywords(question)
+        # 세목 추론에는 개념·동의어 확장 전 최초 키워드만 사용한다.
+        original_keywords = keywords.copy()
         if self.is_closing_inventory_question(question, keywords):
             keywords = self.prepend_unique(
                 ["폐업", "잔존재화", "남아 있는 재화", "자기생산ㆍ취득재화"],
@@ -582,7 +584,7 @@ class ChunkSearchService:
             concept_keywords + expanded_keywords
         )[:24]
 
-        tax_domain = self.infer_tax_domain(keywords)
+        tax_domain = self.infer_tax_domain(original_keywords)
 
         # 개인 프리랜서의 법인 설립을 통한 소득 분산은 질문에 '법인'이
         # 포함되어도 출발점이 개인의 사업소득이므로 소득세 규정을 우선한다.
@@ -607,9 +609,10 @@ class ChunkSearchService:
         extracted_law_names = self.extract_law_names(question)
         canonical_law_names = [name for name in extracted_law_names if name in _CANONICAL_LAW_NAME_SET]
         unresolved_law_names = [name for name in extracted_law_names if name not in _CANONICAL_LAW_NAME_SET]
-        # Explicit unresolved names keep the existing restricted search scope.
-        if canonical_law_names or unresolved_law_names:
-            law_names = extracted_law_names
+        # 미등록 후보는 검색어로 보존하되 명시 법령명 제한에 사용하지 않는다.
+        keywords = self.deduplicate_keep_order(keywords + unresolved_law_names)
+        if canonical_law_names:
+            law_names = canonical_law_names
         elif len(explicit_tax_domains) > 1:
             law_names = []
         else:
