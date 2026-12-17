@@ -584,6 +584,11 @@ class ChunkSearchService:
             concept_keywords + expanded_keywords
         )[:24]
 
+        if self.is_gift_real_estate_acquisition_tax_question(question):
+            acquisition_terms = ["무상취득", "무상으로 인한 취득", "유상거래", "주택"]
+            keywords = self.prepend_unique(acquisition_terms, keywords)[:24]
+            keyword_weights.update(dict.fromkeys(acquisition_terms, 8.0))
+
         tax_domain = self.infer_tax_domain(original_keywords)
 
         # 개인 프리랜서의 법인 설립을 통한 소득 분산은 질문에 '법인'이
@@ -1051,8 +1056,24 @@ class ChunkSearchService:
                 groups.append(sorted(candidates, key=lambda block: block["selection_score"], reverse=True))
             selected = []
             events = []
+            rate_keys = set()
+            if ChunkSearchService.is_gift_real_estate_acquisition_tax_question(question):
+                rates = [block for group in groups for block in group
+                         if block["law_name"] == "지방세법" and "부동산 취득의 세율" in block["title"]
+                         and block["unit_type"] == "item"]
+                for term in ("무상취득", "유상거래"):
+                    candidate = next((block for block in rates
+                                      if any(match["term"] == term for match in block["matches"])), None)
+                    if candidate is not None and candidate not in selected:
+                        trial = sorted(selected + [candidate], key=lambda block: (block["search_rank"], block["unit_range"][0]))
+                        if len(render(trial)) <= limit:
+                            selected = trial
+                            rate_keys.add((candidate["search_rank"], tuple(candidate["unit_range"])))
             # B의 첫 pass만 필요하다. 두 번째 pass와 기존 C를 계산하지 않는다.
+            reserved_ranks = {rank for rank, _ in rate_keys}
             for group in groups:
+                if group and group[0]["search_rank"] in reserved_ranks:
+                    continue
                 for candidate in group:
                     if not candidate["eligible"] or candidate["structure_status"] != "verified":
                         continue
@@ -1070,7 +1091,9 @@ class ChunkSearchService:
                                               block["classification"] != "complete_unit", block["unit_range"][0]))
             for candidate in candidates:
                 candidate_key = (candidate["search_rank"], tuple(candidate["unit_range"]))
-                if candidate_key in initial_keys:
+                if candidate_key in rate_keys:
+                    decision = "protected_acquisition_rate"
+                elif candidate_key in initial_keys:
                     decision = "protected_B_first_pass"
                 elif not candidate["eligible"]:
                     decision = "no_question_term_or_explicit_unit_match"
@@ -2137,6 +2160,37 @@ class ChunkSearchService:
 
         return result
 
+    @staticmethod
+    def is_gift_real_estate_acquisition_tax_question(question: str) -> bool:
+        return (
+            "증여" in question
+            and re.search(r"취득세|취득\s*세율", question) is not None
+            and re.search(r"부동산|주택|아파트|토지|건물", question) is not None
+        )
+
+    @staticmethod
+    def real_estate_transfer_scope(question: str) -> tuple[str | None, str | None]:
+        if not re.search(r"양도|매각|팔(?:면|았|때)", question):
+            return None, None
+        if not re.search(r"부동산|주택|아파트|토지|건물", question):
+            return None, None
+
+        residency = set(re.findall(r"비거주자|(?<!비)거주자", question))
+        if re.search(r"거주자(?:가|는|이)?\s*(?:아닌|아니)", question):
+            residency.clear()
+        locations = set(re.findall(
+            r"(국내|국외|해외)\s*(?:에\s*(?:있는|소재한|소재하는)\s*)?"
+            r"(?:부동산|주택|아파트|토지|건물|자산)",
+            question,
+        ))
+        if "해외" in locations:
+            locations.discard("해외")
+            locations.add("국외")
+        return (
+            next(iter(residency)) if len(residency) == 1 else None,
+            next(iter(locations)) if len(locations) == 1 else None,
+        )
+
     @classmethod
     def build_supplemental_conditions(
         cls, conditions: dict, *, retrieved_chunks: list[LawChunk] | None = None,
@@ -2523,6 +2577,18 @@ class ChunkSearchService:
                     ),
                 }
             )
+
+        residency, asset_location = cls.real_estate_transfer_scope(conditions["original_question"])
+        if asset_location == "국외":
+            law_names = ["소득세법", "소득세법 시행령"]
+            keywords = ["국외자산", "양도소득", "부동산", "확정신고", "양도에 대한 준용규정"]
+            if residency:
+                keywords.append(residency)
+            supplemental_conditions.append({
+                "law_names": law_names,
+                "keywords": keywords,
+                "rewritten_query": " ".join(keywords),
+            })
 
         if cls.is_overseas_stock_question(
             conditions["original_question"],
@@ -2953,6 +3019,8 @@ class ChunkSearchService:
             keywords,
         )
 
+        residency, asset_location = ChunkSearchService.real_estate_transfer_scope(query_text)
+        gift_acquisition = ChunkSearchService.is_gift_real_estate_acquisition_tax_question(query_text)
         scored: list[tuple[float, LawChunk]] = []
 
         for chunk in chunks:
@@ -2961,6 +3029,35 @@ class ChunkSearchService:
             chunk_type = (chunk.chunk_type or "").upper()
 
             score = 0.0
+
+            if gift_acquisition and chunk.law_name == "지방세법" and "부동산 취득의 세율" in title_text:
+                score += 100.0
+
+            if residency or asset_location:
+                title_scope = set(re.findall(r"비거주자|(?<!비)거주자", title_text))
+                foreign_asset_title = bool(re.search(r"(?:국외|해외)\s*(?:자산|부동산)", title_text))
+                domestic_asset_title = bool(re.search(r"국내\s*(?:원천|자산|부동산)", title_text))
+                if (
+                    (residency and title_scope and residency not in title_scope)
+                    or (asset_location == "국외" and domestic_asset_title and not foreign_asset_title)
+                    or (asset_location == "국내" and foreign_asset_title and not domestic_asset_title)
+                ):
+                    chunk.score = 0.0
+                    continue
+                if residency and residency in title_scope:
+                    score += 20.0
+                if asset_location == "국외" and foreign_asset_title and "양도" in title_text:
+                    score += 70.0
+                    if "신고" in query_text and "준용규정" in title_text:
+                        score += 30.0
+                if (
+                    asset_location == "국외"
+                    and "신고" in query_text
+                    and re.search(r"양도소득과세표준\s*(?:확정|예정)신고", title_text)
+                ):
+                    score += 70.0
+                if asset_location == "국내" and domestic_asset_title:
+                    score += 35.0
 
             if has_petroleum_tax:
                 combined_text = f"{title_text} {content_text}"

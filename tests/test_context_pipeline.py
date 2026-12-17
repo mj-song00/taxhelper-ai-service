@@ -20,7 +20,7 @@ import httpx
 
 from app.core.config import get_settings
 from app.routers.retrieval import NOMINEE_BUSINESS_BASIS, prepare_chat, build_sources
-from app.schemas.retrieval import ChatRequest, PrecedentChunk
+from app.schemas.retrieval import ChatRequest, LawChunk, PrecedentChunk
 from app.services.chunk_search_service import ChunkSearchService as S
 from app.services.llm_service import LlmService
 from app.services.precedent_search_service import PrecedentSearchService as P
@@ -203,6 +203,55 @@ class ContextPipelineTest(unittest.IsolatedAsyncioTestCase):
             again=await pipeline(prior['question'],sources)
             self.assertEqual(first[0].context,second[0].context)
             self.assertEqual(first[0].context,again[0].context)
+
+
+class AnswerEvidenceTest(unittest.IsolatedAsyncioTestCase):
+    async def test_empty_evidence_skips_answer_generation(self):
+        llm = object.__new__(LlmService)
+        contexts = (
+            "",
+            "[법령 근거]\n\n[판례 근거]\n검색된 판례 근거가 없습니다.",
+            "[법령 근거]\n검색된 법령 근거가 없습니다.\n\n[판례 근거]\n검색된 판례 근거가 없습니다.",
+        )
+        with patch.object(llm, "try_generate_direct_answer") as direct_answer:
+            for context in contexts:
+                with self.subTest(context=context):
+                    self.assertEqual(await llm.generate_answer("질문", context), llm.NO_EVIDENCE_ANSWER)
+            direct_answer.assert_not_called()
+
+    async def test_supplemental_evidence_can_supply_an_answer(self):
+        llm = object.__new__(LlmService)
+        context = "[보충 법령 근거]\n실질과세 근거\n\n[법령 근거]\n\n[판례 근거]\n검색된 판례 근거가 없습니다."
+        with patch.object(llm, "try_generate_direct_answer", return_value="근거를 사용한 답변") as direct_answer:
+            self.assertEqual(await llm.generate_answer("질문", context), "근거를 사용한 답변")
+        direct_answer.assert_called_once_with("질문", context)
+
+
+class RealEstateSearchScopeTest(unittest.TestCase):
+    def test_asset_location_is_distinct_from_filing_location(self):
+        self.assertEqual(
+            S.real_estate_transfer_scope("해외 부동산을 양도한 거주자는 국내에서 신고해야 하나요?"),
+            ("거주자", "국외"),
+        )
+        self.assertEqual(
+            S.real_estate_transfer_scope("비거주자가 국내에 있는 부동산을 팔면 어떻게 신고하나요?"),
+            ("비거주자", "국내"),
+        )
+        self.assertEqual(
+            S.real_estate_transfer_scope("거주자와 비거주자의 국외 부동산 양도는 어떻게 다른가요?"),
+            (None, "국외"),
+        )
+
+    def test_resident_overseas_asset_ranking_excludes_nonresident_domestic_rule(self):
+        chunks = [
+            LawChunk(chunk_id="domestic", law_name="소득세법", chunk_type="ARTICLE",
+                     title="비거주자의 국내원천소득", content="국내에 있는 부동산 양도 신고"),
+            LawChunk(chunk_id="overseas", law_name="소득세법", chunk_type="ARTICLE",
+                     title="국외자산 양도소득의 범위", content="거주자가 국외자산을 양도한 경우"),
+        ]
+        ranked = S.rank_chunks(chunks, ["거주자", "부동산", "양도"], ["소득세법"],
+                               "거주자의 해외 부동산 양도는 국내 신고 대상인가요?", 5)
+        self.assertEqual([chunk.chunk_id for chunk in ranked], ["overseas"])
 
 
 class PayloadDefenseTest(unittest.TestCase):

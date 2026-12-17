@@ -47,7 +47,8 @@ error_logger = _create_error_logger()
 
 
 class LlmService:
-    PROMPT_VERSION = "2026-12-15-topic-specific-v12"
+    PROMPT_VERSION = "2026-12-17-evidence-scope-v13"
+    NO_EVIDENCE_ANSWER = "검색된 법령이나 판례 근거가 없어 이 질문의 결론을 확인할 수 없습니다."
 
     def __init__(self) -> None:
         settings = get_settings()
@@ -264,6 +265,9 @@ class LlmService:
                         "너는 한국 세법 검색 답변 도우미다. 사고 과정은 쓰지 말고 한국어 최종 답변만 즉시 작성하라.\n"
                         "규칙:\n"
                         "- 제공된 법령·판례 근거만 사용하고 추론하지 않는다.\n"
+                        "- 질문의 거주자 여부와 자산 소재지를 유지하고, 적용 대상이 다른 조문으로 신고·과세 여부를 판단하지 않는다.\n"
+                        "- 거주기간 등 결론을 좌우하는 요건이 있으면 결론 첫 문장에 그 조건을 명시한다. 충족 여부가 질문에 없으면 조건부로 답한다.\n"
+                        "- 관련 근거가 부족하면 확인할 수 없다고 답한다. 검색에서 찾지 못했다는 이유로 규정이나 판례가 존재하지 않는다고 단정하지 않는다.\n"
                         "- 최종 적용 여부를 확정할 직접 근거가 부족해도, 검색 근거에서 확인되는 "
                         "일반 원칙·판단 기준·위험 요인을 먼저 구체적으로 설명한 뒤 부족한 사실을 밝힌다.\n"
                         "- 질문이 일반적인 판단 기준을 묻고 검색 근거가 그 기준을 제시하면, "
@@ -326,6 +330,17 @@ class LlmService:
         _context_retry: bool = False,
     ) -> AsyncIterator[str]:
         context = (context or "").strip()
+
+        evidence = re.sub(
+            r"^\[(?:보충 )?(?:법령|판례) 근거\][ \t]*$"
+            r"|^검색된 (?:법령|판례) 근거가 없습니다\.[ \t]*$",
+            "",
+            context,
+            flags=re.MULTILINE,
+        ).strip()
+        if not evidence:
+            yield self.NO_EVIDENCE_ANSWER
+            return
 
         direct_answer = self.try_generate_direct_answer(question, context)
         if direct_answer is not None:
