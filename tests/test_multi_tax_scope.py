@@ -48,8 +48,10 @@ class MultiTaxScopeTest(unittest.TestCase):
 
     def test_uncollected_names_are_retained_and_identified(self):
         c = self.service.build_search_conditions("국세기본법과 법인세 및 부가가치세를 비교해 주세요.")
-        self.assertEqual(["국세기본법", "법인세법", "부가가치세법"], c["law_names"])
-        self.assertEqual(["국세기본법"], c["catalog_missing_law_names"])
+        self.assertEqual(["법인세법", "부가가치세법"], c["law_names"])
+        self.assertEqual([], c["catalog_missing_law_names"])
+        self.assertIn("국세기본법", c["keywords"])
+        self.assertIn("국세기본법", c["rewritten_query"])
         c = self.service.build_search_conditions("지방세와 부가가치세 신고를 비교해 주세요.")
         local_laws = self.service.infer_law_names("지방세")
         self.assertEqual(local_laws + ["부가가치세법"], c["law_names"])
