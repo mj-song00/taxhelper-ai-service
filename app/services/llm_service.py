@@ -80,17 +80,12 @@ class LlmService:
         await self._client.aclose()
 
     async def warm_up(self) -> None:
-        """Load the configured model into Ollama before the first user request."""
+        """Load the model with the chat settings and prime the common prompt prefix."""
+        payload = self._build_payload(question="", context="")
+        payload["stream"] = False
+        payload["options"]["num_predict"] = 1
         started_at = perf_counter()
-        response = await self._client.post(
-            f"{self.base_url}/api/generate",
-            json={
-                "model": self.model,
-                "prompt": "",
-                "stream": False,
-                "keep_alive": self.keep_alive,
-            },
-        )
+        response = await self._client.post(f"{self.base_url}/api/chat", json=payload)
         response.raise_for_status()
         data = response.json()
         print(
